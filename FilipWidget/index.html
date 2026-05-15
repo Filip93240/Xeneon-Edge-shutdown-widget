@@ -3,13 +3,23 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>tr('Power Off Button')</title>
+  <title>tr('Power Actions')</title>
   <link rel="icon" type="image/svg+xml" href="resources/icon.svg">
 
-  <meta name="x-icue-property" content="buttonLabel"
-        data-label="tr('Button Label')"
+  <meta name="x-icue-property" content="shutdownLabel"
+        data-label="tr('Shutdown Label')"
         data-type="textfield"
         data-default="tr('Power Off')">
+
+  <meta name="x-icue-property" content="sleepLabel"
+        data-label="tr('Sleep Label')"
+        data-type="textfield"
+        data-default="tr('Sleep')">
+
+  <meta name="x-icue-property" content="restartLabel"
+        data-label="tr('Restart Label')"
+        data-type="textfield"
+        data-default="tr('Restart')">
 
   <meta name="x-icue-property" content="safeWindowSeconds"
         data-label="tr('Confirmation Window')"
@@ -47,8 +57,8 @@
   [
     {
       "title": "tr('Power Button')",
-      "properties": ["buttonLabel", "safeWindowSeconds"],
-        "info": "tr('Tap once to arm and tap again before the timer ends. The second tap starts shutdown immediately.')"
+      "properties": ["shutdownLabel", "sleepLabel", "restartLabel", "safeWindowSeconds"],
+        "info": "tr('Tap once to arm and tap again before the timer ends. The second tap starts the selected action immediately.')"
     },
     {
       "title": "tr('Widget Personalization')",
@@ -67,13 +77,39 @@
         <span id="countdown" aria-live="polite"></span>
       </div>
 
-      <button id="powerButton" type="button" aria-live="polite" aria-label="Power off">
-        <span id="powerGlyph" aria-hidden="true"></span>
-        <span id="powerLabel">Power Off</span>
-      </button>
+      <div id="buttonGrid">
+        <div class="buttonShell" data-action="shutdown">
+          <div class="progressTrack" aria-hidden="true">
+            <div class="progressRing"></div>
+          </div>
 
-      <div id="progressTrack" aria-hidden="true">
-        <div id="progressBar"></div>
+          <button class="actionButton" type="button" data-action="shutdown" aria-live="polite" aria-label="Power off">
+            <span class="powerGlyph" aria-hidden="true"></span>
+            <span class="actionLabel">Power Off</span>
+          </button>
+        </div>
+
+        <div class="buttonShell" data-action="sleep">
+          <div class="progressTrack" aria-hidden="true">
+            <div class="progressRing"></div>
+          </div>
+
+          <button class="actionButton" type="button" data-action="sleep" aria-live="polite" aria-label="Sleep">
+            <span class="powerGlyph" aria-hidden="true"></span>
+            <span class="actionLabel">Sleep</span>
+          </button>
+        </div>
+
+        <div class="buttonShell" data-action="restart">
+          <div class="progressTrack" aria-hidden="true">
+            <div class="progressRing"></div>
+          </div>
+
+          <button class="actionButton" type="button" data-action="restart" aria-live="polite" aria-label="Restart">
+            <span class="powerGlyph" aria-hidden="true"></span>
+            <span class="actionLabel">Restart</span>
+          </button>
+        </div>
       </div>
 
       <p id="helperText">Tap to arm shutdown</p>
@@ -94,18 +130,36 @@
       ERROR: "error"
     };
 
-    const powerButton = document.getElementById("powerButton");
-    const powerLabel = document.getElementById("powerLabel");
+    const actionButtons = Array.from(document.querySelectorAll(".actionButton"));
+    const progressTracks = Array.from(document.querySelectorAll(".progressTrack"));
     const helperText = document.getElementById("helperText");
     const statusBadge = document.getElementById("statusBadge");
     const countdown = document.getElementById("countdown");
-    const progressBar = document.getElementById("progressBar");
     const cancelButton = document.getElementById("cancelButton");
 
     let currentState = STATES.READY;
     let armedUntil = 0;
     let timerId = null;
+    let armedAction = null;
     let copy = {};
+
+    const actionConfig = {
+      shutdown: {
+        labelProperty: "shutdownLabel",
+        fallbackLabel: "Power Off",
+        script: "resources/shutdown.vbs"
+      },
+      sleep: {
+        labelProperty: "sleepLabel",
+        fallbackLabel: "Sleep",
+        script: "resources/sleep.vbs"
+      },
+      restart: {
+        labelProperty: "restartLabel",
+        fallbackLabel: "Restart",
+        script: "resources/restart.vbs"
+      }
+    };
 
     function init() {
       wireEvents();
@@ -113,7 +167,6 @@
     }
 
     async function updateFromIcue() {
-      const currentLabel = typeof buttonLabel !== "undefined" ? String(buttonLabel) : "Power Off";
       const currentTextColor = typeof textColor !== "undefined" ? textColor : "#F4F7FB";
       const currentButtonColor = typeof buttonColor !== "undefined" ? buttonColor : "#F04D4D";
       const currentBackgroundColor = typeof backgroundColor !== "undefined" ? backgroundColor : "#121722";
@@ -123,18 +176,16 @@
       document.documentElement.style.setProperty("--button-color", currentButtonColor);
       document.documentElement.style.setProperty("--bg-color", currentBackgroundColor);
       document.documentElement.style.setProperty("--bg-opacity", String(currentTransparency / 100));
-
-      powerLabel.textContent = currentLabel;
-      powerButton.setAttribute("aria-label", currentLabel);
+      updateButtonLabels();
 
       copy = {
         ready: await translate("Ready"),
         armed: await translate("Armed"),
-        executing: await translate("Shutdown Requested"),
+        executing: await translate("Action Requested"),
         error: await translate("Unavailable"),
-        armHint: await translate("Tap to arm shutdown"),
+        armHint: await translate("Tap a button to arm an action"),
         armedHint: await translate("Tap again to confirm"),
-        executingHint: await translate("Shutdown started"),
+        executingHint: await translate("started"),
         errorHint: await translate("Link plugin unavailable"),
         cancel: await translate("Cancel"),
         cancelArmed: await translate("Cancel armed state")
@@ -144,35 +195,70 @@
     }
 
     function wireEvents() {
-      if (powerButton.dataset.bound === "true") {
+      if (document.body.dataset.bound === "true") {
         return;
       }
 
-      powerButton.addEventListener("click", onPowerClick);
+      actionButtons.forEach((button) => {
+        button.addEventListener("click", onPowerClick);
+      });
       cancelButton.addEventListener("click", resetToReady);
-      powerButton.dataset.bound = "true";
+      document.body.dataset.bound = "true";
     }
 
-    function onPowerClick() {
+    function updateButtonLabels() {
+      actionButtons.forEach((button) => {
+        const action = button.dataset.action;
+        const labelNode = button.querySelector(".actionLabel");
+        const label = getActionLabel(action);
+
+        if (labelNode) {
+          labelNode.textContent = label;
+        }
+
+        button.setAttribute("aria-label", label);
+        button.title = label;
+      });
+    }
+
+    function getActionLabel(action) {
+      const config = actionConfig[action];
+      if (!config) {
+        return "";
+      }
+
+      const value = window[config.labelProperty];
+      return typeof value !== "undefined" ? String(value) : config.fallbackLabel;
+    }
+
+    function onPowerClick(event) {
+      const action = event.currentTarget.dataset.action;
+
       if (currentState === STATES.READY) {
-        armShutdown();
+        armAction(action);
         return;
       }
 
       if (currentState === STATES.ARMED) {
-        triggerShutdown();
+        if (armedAction === action) {
+          triggerAction(action);
+          return;
+        }
+
+        armAction(action);
       }
     }
 
-    function armShutdown() {
+    function armAction(action) {
       clearTimer();
       currentState = STATES.ARMED;
+      armedAction = action;
       armedUntil = Date.now() + getSafetyWindowMs();
       timerId = window.setInterval(syncCountdown, 100);
       syncState();
     }
 
-    function triggerShutdown() {
+    function triggerAction(action) {
       clearTimer();
 
       if (!window.plugins || !window.plugins.Linkprovider || !pluginLinkprovider_initialized) {
@@ -184,13 +270,15 @@
       currentState = STATES.EXECUTING;
       syncState();
 
-      const shutdownScriptUrl = new URL("resources/shutdown.vbs", document.baseURI).href;
-      window.plugins.Linkprovider.open(shutdownScriptUrl);
+      const config = actionConfig[action];
+      const scriptUrl = new URL(config.script, document.baseURI).href;
+      window.plugins.Linkprovider.open(scriptUrl);
     }
 
     function resetToReady() {
       clearTimer();
       currentState = STATES.READY;
+      armedAction = null;
       armedUntil = 0;
       syncState();
     }
@@ -203,7 +291,7 @@
     function syncCountdown() {
       if (currentState !== STATES.ARMED) {
         countdown.textContent = "";
-        progressBar.style.transform = "scaleX(0)";
+        setProgressForButtons(0);
         return;
       }
 
@@ -215,17 +303,19 @@
 
       const progress = remainingMs / getSafetyWindowMs();
       countdown.textContent = "";
-      progressBar.style.transform = `scaleX(${Math.max(0, Math.min(1, progress))})`;
+      setProgressForButtons(Math.max(0, Math.min(1, progress)));
     }
 
     function syncState() {
       document.body.dataset.state = currentState;
+      document.body.dataset.armedAction = armedAction || "";
+      updateArmedStyles();
 
       if (currentState === STATES.READY) {
         statusBadge.textContent = (copy.ready || "Ready").toUpperCase();
         helperText.textContent = copy.armHint || "Tap to arm shutdown";
         countdown.textContent = "";
-        progressBar.style.transform = "scaleX(0)";
+        setProgressForButtons(0);
         cancelButton.hidden = true;
         cancelButton.textContent = copy.cancel || "Cancel";
         return;
@@ -242,9 +332,9 @@
 
       if (currentState === STATES.EXECUTING) {
         statusBadge.textContent = (copy.executing || "Shutdown Requested").toUpperCase();
-        helperText.textContent = copy.executingHint || "Windows confirmation opened";
+        helperText.textContent = `${getActionLabel(armedAction)} ${copy.executingHint || "started"}`;
         countdown.textContent = "";
-        progressBar.style.transform = "scaleX(0)";
+        setProgressForButtons(0);
         cancelButton.hidden = true;
         return;
       }
@@ -252,9 +342,30 @@
       statusBadge.textContent = (copy.error || "Unavailable").toUpperCase();
       helperText.textContent = copy.errorHint || "Link plugin unavailable";
       countdown.textContent = "";
-      progressBar.style.transform = "scaleX(0)";
+      setProgressForButtons(0);
       cancelButton.hidden = false;
       cancelButton.textContent = copy.cancel || "Cancel";
+    }
+
+    function updateArmedStyles() {
+      actionButtons.forEach((button) => {
+        button.dataset.armed = currentState === STATES.ARMED && button.dataset.action === armedAction ? "true" : "false";
+      });
+
+      progressTracks.forEach((track) => {
+        const shell = track.closest(".buttonShell");
+        const action = shell ? shell.dataset.action : "";
+        track.dataset.armed = currentState === STATES.ARMED && action === armedAction ? "true" : "false";
+      });
+    }
+
+    function setProgressForButtons(progress) {
+      progressTracks.forEach((track) => {
+        const shell = track.closest(".buttonShell");
+        const action = shell ? shell.dataset.action : "";
+        const value = currentState === STATES.ARMED && action === armedAction ? progress : 0;
+        track.style.setProperty("--progress", String(value));
+      });
     }
 
     function clearTimer() {
