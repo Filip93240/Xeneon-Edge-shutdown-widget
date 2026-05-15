@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>tr('Power Off Button')</title>
+  <link rel="icon" type="image/svg+xml" href="resources/icon.svg">
+
+  <meta name="x-icue-property" content="buttonLabel"
+        data-label="tr('Button Label')"
+        data-type="textfield"
+        data-default="tr('Power Off')">
+
+  <meta name="x-icue-property" content="safeWindowSeconds"
+        data-label="tr('Confirmation Window')"
+        data-type="slider"
+        data-default="6"
+        data-min="3"
+        data-max="15"
+        data-step="1"
+        data-unit-label="tr(' sec')">
+
+  <meta name="x-icue-property" content="textColor"
+        data-label="tr('Text Color')"
+        data-type="color"
+        data-default="'#F4F7FB'">
+
+  <meta name="x-icue-property" content="buttonColor"
+        data-label="tr('Button Color')"
+        data-type="color"
+        data-default="'#F04D4D'">
+
+  <meta name="x-icue-property" content="backgroundColor"
+        data-label="tr('Background')"
+        data-type="color"
+        data-default="'#121722'">
+
+  <meta name="x-icue-property" content="transparency"
+        data-label="tr('Transparency')"
+        data-type="slider"
+        data-default="94"
+        data-min="0"
+        data-max="100"
+        data-step="1">
+
+  <script type="application/json" id="x-icue-groups">
+  [
+    {
+      "title": "tr('Power Button')",
+      "properties": ["buttonLabel", "safeWindowSeconds"],
+        "info": "tr('Tap once to arm and tap again before the timer ends. The second tap starts shutdown immediately.')"
+    },
+    {
+      "title": "tr('Widget Personalization')",
+      "properties": ["textColor", "buttonColor", "backgroundColor", "transparency"]
+    }
+  ]
+  </script>
+
+  <link rel="stylesheet" href="styles/main.css">
+</head>
+<body>
+  <main id="app">
+    <div id="panel">
+      <div id="statusRow">
+        <span id="statusBadge">READY</span>
+        <span id="countdown" aria-live="polite"></span>
+      </div>
+
+      <button id="powerButton" type="button" aria-live="polite" aria-label="Power off">
+        <span id="powerGlyph" aria-hidden="true"></span>
+        <span id="powerLabel">Power Off</span>
+      </button>
+
+      <div id="progressTrack" aria-hidden="true">
+        <div id="progressBar"></div>
+      </div>
+
+      <p id="helperText">Tap to arm shutdown</p>
+      <button id="cancelButton" type="button" hidden>Cancel</button>
+    </div>
+  </main>
+
+  <script>
+    icueEvents = {
+      onICUEInitialized: init,
+      onDataUpdated: updateFromIcue
+    };
+
+    const STATES = {
+      READY: "ready",
+      ARMED: "armed",
+      EXECUTING: "executing",
+      ERROR: "error"
+    };
+
+    const powerButton = document.getElementById("powerButton");
+    const powerLabel = document.getElementById("powerLabel");
+    const helperText = document.getElementById("helperText");
+    const statusBadge = document.getElementById("statusBadge");
+    const countdown = document.getElementById("countdown");
+    const progressBar = document.getElementById("progressBar");
+    const cancelButton = document.getElementById("cancelButton");
+
+    let currentState = STATES.READY;
+    let armedUntil = 0;
+    let timerId = null;
+    let copy = {};
+
+    function init() {
+      wireEvents();
+      updateFromIcue();
+    }
+
+    async function updateFromIcue() {
+      const currentLabel = typeof buttonLabel !== "undefined" ? String(buttonLabel) : "Power Off";
+      const currentTextColor = typeof textColor !== "undefined" ? textColor : "#F4F7FB";
+      const currentButtonColor = typeof buttonColor !== "undefined" ? buttonColor : "#F04D4D";
+      const currentBackgroundColor = typeof backgroundColor !== "undefined" ? backgroundColor : "#121722";
+      const currentTransparency = typeof transparency !== "undefined" ? Number(transparency) : 94;
+
+      document.documentElement.style.setProperty("--text-color", currentTextColor);
+      document.documentElement.style.setProperty("--button-color", currentButtonColor);
+      document.documentElement.style.setProperty("--bg-color", currentBackgroundColor);
+      document.documentElement.style.setProperty("--bg-opacity", String(currentTransparency / 100));
+
+      powerLabel.textContent = currentLabel;
+      powerButton.setAttribute("aria-label", currentLabel);
+
+      copy = {
+        ready: await translate("Ready"),
+        armed: await translate("Armed"),
+        executing: await translate("Shutdown Requested"),
+        error: await translate("Unavailable"),
+        armHint: await translate("Tap to arm shutdown"),
+        armedHint: await translate("Tap again to confirm"),
+        executingHint: await translate("Shutdown started"),
+        errorHint: await translate("Link plugin unavailable"),
+        cancel: await translate("Cancel"),
+        cancelArmed: await translate("Cancel armed state")
+      };
+
+      syncState();
+    }
+
+    function wireEvents() {
+      if (powerButton.dataset.bound === "true") {
+        return;
+      }
+
+      powerButton.addEventListener("click", onPowerClick);
+      cancelButton.addEventListener("click", resetToReady);
+      powerButton.dataset.bound = "true";
+    }
+
+    function onPowerClick() {
+      if (currentState === STATES.READY) {
+        armShutdown();
+        return;
+      }
+
+      if (currentState === STATES.ARMED) {
+        triggerShutdown();
+      }
+    }
+
+    function armShutdown() {
+      clearTimer();
+      currentState = STATES.ARMED;
+      armedUntil = Date.now() + getSafetyWindowMs();
+      timerId = window.setInterval(syncCountdown, 100);
+      syncState();
+    }
+
+    function triggerShutdown() {
+      clearTimer();
+
+      if (!window.plugins || !window.plugins.Linkprovider || !pluginLinkprovider_initialized) {
+        currentState = STATES.ERROR;
+        syncState();
+        return;
+      }
+
+      currentState = STATES.EXECUTING;
+      syncState();
+
+      const shutdownScriptUrl = new URL("resources/shutdown.vbs", document.baseURI).href;
+      window.plugins.Linkprovider.open(shutdownScriptUrl);
+    }
+
+    function resetToReady() {
+      clearTimer();
+      currentState = STATES.READY;
+      armedUntil = 0;
+      syncState();
+    }
+
+    function getSafetyWindowMs() {
+      const seconds = typeof safeWindowSeconds !== "undefined" ? Number(safeWindowSeconds) : 6;
+      return Math.max(3, Math.min(15, Number.isFinite(seconds) ? seconds : 6)) * 1000;
+    }
+
+    function syncCountdown() {
+      if (currentState !== STATES.ARMED) {
+        countdown.textContent = "";
+        progressBar.style.transform = "scaleX(0)";
+        return;
+      }
+
+      const remainingMs = armedUntil - Date.now();
+      if (remainingMs <= 0) {
+        resetToReady();
+        return;
+      }
+
+      const progress = remainingMs / getSafetyWindowMs();
+      countdown.textContent = "";
+      progressBar.style.transform = `scaleX(${Math.max(0, Math.min(1, progress))})`;
+    }
+
+    function syncState() {
+      document.body.dataset.state = currentState;
+
+      if (currentState === STATES.READY) {
+        statusBadge.textContent = (copy.ready || "Ready").toUpperCase();
+        helperText.textContent = copy.armHint || "Tap to arm shutdown";
+        countdown.textContent = "";
+        progressBar.style.transform = "scaleX(0)";
+        cancelButton.hidden = true;
+        cancelButton.textContent = copy.cancel || "Cancel";
+        return;
+      }
+
+      if (currentState === STATES.ARMED) {
+        statusBadge.textContent = (copy.armed || "Armed").toUpperCase();
+        helperText.textContent = copy.armedHint || "Tap again to confirm";
+        cancelButton.hidden = false;
+        cancelButton.textContent = copy.cancelArmed || "Cancel armed state";
+        syncCountdown();
+        return;
+      }
+
+      if (currentState === STATES.EXECUTING) {
+        statusBadge.textContent = (copy.executing || "Shutdown Requested").toUpperCase();
+        helperText.textContent = copy.executingHint || "Windows confirmation opened";
+        countdown.textContent = "";
+        progressBar.style.transform = "scaleX(0)";
+        cancelButton.hidden = true;
+        return;
+      }
+
+      statusBadge.textContent = (copy.error || "Unavailable").toUpperCase();
+      helperText.textContent = copy.errorHint || "Link plugin unavailable";
+      countdown.textContent = "";
+      progressBar.style.transform = "scaleX(0)";
+      cancelButton.hidden = false;
+      cancelButton.textContent = copy.cancel || "Cancel";
+    }
+
+    function clearTimer() {
+      if (timerId !== null) {
+        window.clearInterval(timerId);
+        timerId = null;
+      }
+    }
+
+    async function translate(text) {
+      if (typeof tr === "function") {
+        return tr(text);
+      }
+      return text;
+    }
+
+    if (typeof iCUE_initialized !== "undefined" && iCUE_initialized) {
+      init();
+    } else {
+      wireEvents();
+      updateFromIcue();
+    }
+  </script>
+</body>
+</html>
